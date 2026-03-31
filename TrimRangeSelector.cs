@@ -80,9 +80,9 @@ namespace AudioCompressor
                 {
                     nextValue = -1;
                 }
-                else if (nextValue > _maximumSeconds)
+                else
                 {
-                    nextValue = _maximumSeconds;
+                    nextValue = ClampPlayheadSeconds(nextValue);
                 }
 
                 if (Math.Abs(_playheadSeconds - nextValue) < 0.001d)
@@ -264,6 +264,11 @@ namespace AudioCompressor
 
             _selectionStartSeconds = startSeconds;
             _selectionEndSeconds = endSeconds;
+            if (_playheadSeconds >= 0)
+            {
+                _playheadSeconds = ClampPlayheadSeconds(_playheadSeconds);
+            }
+
             Invalidate();
 
             if (raiseEvent && SelectionChanged != null)
@@ -391,16 +396,37 @@ namespace AudioCompressor
             return ratio * _maximumSeconds;
         }
 
-        private void SetPlayheadInternal(double seconds, bool raiseEvent)
+        private double ClampPlayheadSeconds(double seconds)
         {
             var nextValue = seconds;
             if (nextValue < 0)
             {
-                nextValue = 0;
+                return -1;
             }
-            else if (nextValue > _maximumSeconds)
+
+            if (nextValue > _maximumSeconds)
             {
                 nextValue = _maximumSeconds;
+            }
+
+            if (nextValue < _selectionStartSeconds)
+            {
+                nextValue = _selectionStartSeconds;
+            }
+            else if (nextValue > _selectionEndSeconds)
+            {
+                nextValue = _selectionEndSeconds;
+            }
+
+            return nextValue;
+        }
+
+        private void SetPlayheadInternal(double seconds, bool raiseEvent)
+        {
+            var nextValue = ClampPlayheadSeconds(seconds);
+            if (nextValue < 0)
+            {
+                nextValue = _selectionStartSeconds;
             }
 
             if (Math.Abs(_playheadSeconds - nextValue) < 0.001d)

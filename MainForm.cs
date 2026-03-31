@@ -324,7 +324,7 @@ namespace AudioCompressor
                 AutoSize = true,
                 MaximumSize = new Size(860, 0),
                 ForeColor = Color.FromArgb(44, 56, 72),
-                Text = "Load a file and drag the two handles in the range selector to trim it.",
+                Text = "Load a file and drag the two handles to choose the trim and preview range.",
                 Margin = new Padding(0, 8, 0, 0),
             };
             layout.Controls.Add(_trimSummaryLabel);
@@ -679,12 +679,16 @@ namespace AudioCompressor
                 return;
             }
 
-            if (_previewState != PreviewState.Stopped)
+            if (_previewState == PreviewState.Playing)
             {
-                StopPreviewPlayback();
+                SeekPreviewPlayback(_trimRangeSelector.PlayheadSeconds);
+                return;
             }
 
-            UpdatePreviewStatusForStoppedState();
+            if (_previewState == PreviewState.Stopped)
+            {
+                UpdatePreviewStatusForStoppedState();
+            }
         }
 
         private void PreviewButtonOnClick(object sender, EventArgs e)
@@ -758,7 +762,7 @@ namespace AudioCompressor
             if (_currentInfo == null)
             {
                 _trimRangeValueLabel.Text = "Start 00:00:00 | End 00:00:00";
-                _trimSummaryLabel.Text = "Load a file, drag the green handles to trim it, and click the waveform to move the preview cursor.";
+                _trimSummaryLabel.Text = "Load a file and drag the green handles to choose the trim and preview range.";
                 return;
             }
 
@@ -833,28 +837,6 @@ namespace AudioCompressor
             return _currentInfo != null && _currentInfo.DurationSeconds > 0 ? _currentInfo.DurationSeconds : 0;
         }
 
-        private double GetCurrentPlayheadSeconds()
-        {
-            if (_trimRangeSelector == null)
-            {
-                return 0;
-            }
-
-            var playheadSeconds = _trimRangeSelector.PlayheadSeconds;
-            if (playheadSeconds < 0)
-            {
-                return 0;
-            }
-
-            var duration = GetAudioDuration();
-            if (duration > 0 && playheadSeconds > duration)
-            {
-                return duration;
-            }
-
-            return playheadSeconds;
-        }
-
         private void AlignPlayheadToTrimSelection()
         {
             if (_currentInfo == null)
@@ -863,20 +845,7 @@ namespace AudioCompressor
                 return;
             }
 
-            var playheadSeconds = GetCurrentPlayheadSeconds();
-            var startSeconds = GetTrimStartSeconds();
-            var endSeconds = GetTrimEndSeconds();
-
-            if (playheadSeconds < startSeconds)
-            {
-                playheadSeconds = startSeconds;
-            }
-            else if (playheadSeconds > endSeconds)
-            {
-                playheadSeconds = endSeconds;
-            }
-
-            _trimRangeSelector.PlayheadSeconds = playheadSeconds;
+            _trimRangeSelector.PlayheadSeconds = GetTrimStartSeconds();
         }
 
         private void UpdatePreviewStatusForStoppedState()
@@ -893,8 +862,8 @@ namespace AudioCompressor
             }
 
             _previewStatusLabel.Text =
-                "Preview cursor: " + AudioFileInfo.FormatTimecode(GetCurrentPlayheadSeconds()) +
-                ". Click the waveform to move it.";
+                "Preview range: " + AudioFileInfo.FormatTimecode(GetTrimStartSeconds()) +
+                " to " + AudioFileInfo.FormatTimecode(GetTrimEndSeconds()) + ".";
         }
 
         private void UpdatePreviewControlState()
@@ -1117,39 +1086,7 @@ namespace AudioCompressor
 
             try
             {
-                var playbackStartSeconds = GetCurrentPlayheadSeconds();
-                var audioDuration = GetAudioDuration();
-                if (playbackStartSeconds > audioDuration - 0.1d)
-                {
-                    playbackStartSeconds = Math.Max(0, audioDuration - 0.1d);
-                }
-
-                var playbackEndSeconds = playbackStartSeconds <= endSeconds - 0.05d
-                    ? endSeconds
-                    : audioDuration;
-                if (playbackEndSeconds <= playbackStartSeconds + 0.05d)
-                {
-                    playbackEndSeconds = Math.Min(audioDuration, playbackStartSeconds + 0.1d);
-                }
-
-                var durationSeconds = Math.Max(0.1d, playbackEndSeconds - playbackStartSeconds);
-                _previewProcess = new Process
-                {
-                    StartInfo = _service.CreatePreviewStartInfo(_currentInfo.InputPath, playbackStartSeconds, durationSeconds),
-                    EnableRaisingEvents = true,
-                };
-                _previewProcess.Exited += PreviewProcessOnExited;
-                _previewProcess.Start();
-                _previewState = PreviewState.Playing;
-                _previewSelectionStartSeconds = playbackStartSeconds;
-                _previewSelectionEndSeconds = playbackEndSeconds;
-                _previewElapsedBeforePauseSeconds = 0;
-                _previewStartedAtUtc = DateTime.UtcNow;
-                _trimRangeSelector.PlayheadSeconds = playbackStartSeconds;
-                _previewTimer.Start();
-
-                _previewStatusLabel.Text = "Playing preview: " + AudioFileInfo.FormatTimecode(playbackStartSeconds) + " to " + AudioFileInfo.FormatTimecode(playbackEndSeconds);
-                AppendLog(_previewStatusLabel.Text);
+                StartPreviewPlayback(startSeconds, endSeconds, true);
             }
             catch (Exception ex)
             {
@@ -1161,6 +1098,96 @@ namespace AudioCompressor
             finally
             {
                 UpdatePreviewControlState();
+            }
+        }
+
+        private void SeekPreviewPlayback(double requestedStartSeconds)
+        {
+            if (_currentInfo == null || _previewState != PreviewState.Playing)
+            {
+                return;
+            }
+
+            double startSeconds;
+            double endSeconds;
+            bool hasTrim;
+            string trimError;
+            if (!TryGetTrimSelection(out startSeconds, out endSeconds, out hasTrim, out trimError))
+            {
+                StopPreviewPlayback();
+                return;
+            }
+
+            var maxStartSeconds = Math.Max(startSeconds, endSeconds - 0.1d);
+            var playbackStartSeconds = Math.Max(startSeconds, Math.Min(maxStartSeconds, requestedStartSeconds));
+
+            try
+            {
+                StartPreviewPlayback(playbackStartSeconds, endSeconds, false);
+            }
+            catch (Exception ex)
+            {
+                _previewState = PreviewState.Stopped;
+                _previewStatusLabel.Text = "Preview failed.";
+                AppendLog("Preview failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Preview failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                UpdatePreviewControlState();
+            }
+        }
+
+        private void StartPreviewPlayback(double playbackStartSeconds, double playbackEndSeconds, bool appendLog)
+        {
+            _previewTimer.Stop();
+            ReleasePreviewProcess();
+
+            var durationSeconds = Math.Max(0.1d, playbackEndSeconds - playbackStartSeconds);
+            _previewProcess = new Process
+            {
+                StartInfo = _service.CreatePreviewStartInfo(_currentInfo.InputPath, playbackStartSeconds, durationSeconds),
+                EnableRaisingEvents = true,
+            };
+            _previewProcess.Exited += PreviewProcessOnExited;
+            _previewProcess.Start();
+            _previewState = PreviewState.Playing;
+            _previewSelectionStartSeconds = playbackStartSeconds;
+            _previewSelectionEndSeconds = playbackEndSeconds;
+            _previewElapsedBeforePauseSeconds = 0;
+            _previewStartedAtUtc = DateTime.UtcNow;
+            _trimRangeSelector.PlayheadSeconds = playbackStartSeconds;
+            _previewTimer.Start();
+
+            _previewStatusLabel.Text = "Playing preview: " + AudioFileInfo.FormatTimecode(playbackStartSeconds) + " to " + AudioFileInfo.FormatTimecode(playbackEndSeconds);
+            if (appendLog)
+            {
+                AppendLog(_previewStatusLabel.Text);
+            }
+        }
+
+        private void ReleasePreviewProcess()
+        {
+            if (_previewProcess == null)
+            {
+                return;
+            }
+
+            try
+            {
+                _previewProcess.Exited -= PreviewProcessOnExited;
+                if (!_previewProcess.HasExited)
+                {
+                    _previewProcess.Kill();
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                _previewProcess.Dispose();
+                _previewProcess = null;
             }
         }
 
@@ -1193,38 +1220,15 @@ namespace AudioCompressor
 
         private void StopPreviewPlayback()
         {
-            StopPreviewPlayback(true);
-        }
-
-        private void StopPreviewPlayback(bool preserveCurrentPlayhead)
-        {
             _previewTimer.Stop();
-            if (_previewProcess != null)
-            {
-                try
-                {
-                    _previewProcess.Exited -= PreviewProcessOnExited;
-                    if (!_previewProcess.HasExited)
-                    {
-                        _previewProcess.Kill();
-                    }
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    _previewProcess.Dispose();
-                    _previewProcess = null;
-                }
-            }
+            ReleasePreviewProcess();
 
             _previewState = PreviewState.Stopped;
             _previewElapsedBeforePauseSeconds = 0;
             _previewStartedAtUtc = DateTime.MinValue;
             if (_currentInfo != null)
             {
-                _trimRangeSelector.PlayheadSeconds = preserveCurrentPlayhead ? GetCurrentPlayheadSeconds() : GetTrimStartSeconds();
+                _trimRangeSelector.PlayheadSeconds = GetTrimStartSeconds();
             }
             else
             {
@@ -1260,8 +1264,10 @@ namespace AudioCompressor
                 _previewState = PreviewState.Stopped;
                 _previewElapsedBeforePauseSeconds = 0;
                 _previewStartedAtUtc = DateTime.MinValue;
-                _trimRangeSelector.PlayheadSeconds = _previewSelectionEndSeconds > 0 ? _previewSelectionEndSeconds : GetTrimStartSeconds();
-                _previewStatusLabel.Text = "Preview finished.";
+                _trimRangeSelector.PlayheadSeconds = GetTrimStartSeconds();
+                _previewStatusLabel.Text =
+                    "Preview finished: " + AudioFileInfo.FormatTimecode(_previewSelectionStartSeconds) +
+                    " to " + AudioFileInfo.FormatTimecode(_previewSelectionEndSeconds) + ".";
                 UpdatePreviewControlState();
             });
         }
