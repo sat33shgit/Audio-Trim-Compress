@@ -14,6 +14,7 @@
     <Deterministic>true</Deterministic>
     <LangVersion>5</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>design\icons\icon.ico</ApplicationIcon>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x86'">
     <DebugSymbols>true</DebugSymbols>
@@ -53,6 +54,11 @@
   <ItemGroup>
     <None Include="README.md" />
     <None Include="app.manifest" />
+    <None Include="design\icons\icon.svg" />
+    <None Include="design\icons\Generate-AppIcon.ps1" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Target Name="GenerateAppIcon" BeforeTargets="BeforeBuild" Condition="Exists('$(ProjectDir)design\icons\Generate-AppIcon.ps1')" Inputs="$(ProjectDir)design\icons\icon.svg;$(ProjectDir)design\icons\Generate-AppIcon.ps1" Outputs="$(ProjectDir)design\icons\icon.ico">
+    <Exec Command="powershell -ExecutionPolicy Bypass -File &quot;$(ProjectDir)design\icons\Generate-AppIcon.ps1&quot;" />
+  </Target>
 </Project>
