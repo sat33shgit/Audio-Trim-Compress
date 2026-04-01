@@ -3,6 +3,7 @@ param(
     [string]$Configuration = "Release",
     [string]$FfmpegPath,
     [string]$FfprobePath,
+    [string]$YtDlpPath,
     [switch]$BundleTools,
     [switch]$IncludeSymbols
 )
@@ -82,6 +83,7 @@ if ($BundleTools) {
     $resolvedFfmpeg = Resolve-ToolPath -ExplicitPath $FfmpegPath -ToolName "ffmpeg.exe"
     $resolvedFfprobe = Resolve-ToolPath -ExplicitPath $FfprobePath -ToolName "ffprobe.exe"
     $resolvedFfplay = Resolve-ToolPath -ToolName "ffplay.exe"
+    $resolvedYtDlp = Resolve-ToolPath -ExplicitPath $YtDlpPath -ToolName "yt-dlp.exe"
 
     if (-not $resolvedFfmpeg) {
         throw "BundleTools was requested, but ffmpeg.exe was not found."
@@ -95,6 +97,10 @@ if ($BundleTools) {
 
     if ($resolvedFfplay) {
         Copy-Item -LiteralPath $resolvedFfplay -Destination (Join-Path $outputRoot "ffplay.exe") -Force
+    }
+
+    if ($resolvedYtDlp) {
+        Copy-Item -LiteralPath $resolvedYtDlp -Destination (Join-Path $outputRoot "yt-dlp.exe") -Force
     }
 }
 
@@ -120,5 +126,10 @@ if ($BundleTools) {
     }
     if (Test-Path (Join-Path $outputRoot "ffplay.exe")) {
         Write-Host "  ffplay.exe"
+    }
+    if (Test-Path (Join-Path $outputRoot "yt-dlp.exe")) {
+        Write-Host "  yt-dlp.exe"
+    } else {
+        Write-Host "  yt-dlp.exe (not bundled; YouTube import will require it separately)" -ForegroundColor Yellow
     }
 }

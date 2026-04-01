@@ -27,6 +27,10 @@ namespace AudioCompressor.Services
             @"Audio:\s*(?<codec>[^,]+),\s*(?<sampleRate>\d+)\s*Hz,\s*(?<channels>[^,\r\n]+)(?:, [^,\r\n]+)*(?:,\s*(?<bitrate>\d+)\s*kb/s)?",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+        private static readonly Regex YoutubeDownloadPercentRegex = new Regex(
+            @"(?<percent>\d{1,3}(?:\.\d+)?)%",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
         private readonly string _applicationFolder = AppDomain.CurrentDomain.BaseDirectory;
 
         public bool IsReady(out string message)
@@ -53,6 +57,178 @@ namespace AudioCompressor.Services
 
             message = "Audio preview is available.";
             return true;
+        }
+
+        public bool IsYoutubeImportReady(out string message)
+        {
+            if (ResolveToolPath("ffmpeg.exe") == null)
+            {
+                message = "YouTube to MP3 import requires ffmpeg.exe.";
+                return false;
+            }
+
+            if (ResolveYoutubeImportToolPath() == null)
+            {
+                message = "Add yt-dlp.exe next to the app or on the PATH to enable YouTube to MP3 import.";
+                return false;
+            }
+
+            message = "YouTube to MP3 import is available.";
+            return true;
+        }
+
+        public Task<CompressionResult> ImportYoutubeAudioAsync(
+            string youtubeUrl,
+            string outputFolder,
+            IProgress<CompressionProgress> progress,
+            CancellationToken cancellationToken)
+        {
+            return ImportYoutubeAudioAsyncCore(youtubeUrl, outputFolder, progress, cancellationToken);
+        }
+
+        private async Task<CompressionResult> ImportYoutubeAudioAsyncCore(
+            string youtubeUrl,
+            string outputFolder,
+            IProgress<CompressionProgress> progress,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(youtubeUrl))
+            {
+                throw new ArgumentException("Enter a YouTube URL first.", "youtubeUrl");
+            }
+
+            var ytDlpPath = ResolveYoutubeImportToolPath();
+            if (string.IsNullOrWhiteSpace(ytDlpPath))
+            {
+                throw new InvalidOperationException("yt-dlp.exe was not found. Place it next to the application or make it available on the PATH.");
+            }
+
+            var ffmpegPath = ResolveToolPath("ffmpeg.exe");
+            if (string.IsNullOrWhiteSpace(ffmpegPath))
+            {
+                throw new InvalidOperationException("FFmpeg was not found. Place ffmpeg.exe next to the application or make it available on the PATH.");
+            }
+
+            if (string.IsNullOrWhiteSpace(outputFolder))
+            {
+                throw new InvalidOperationException("The current output folder is invalid.");
+            }
+
+            Directory.CreateDirectory(outputFolder);
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            var outputTemplate = Path.Combine(outputFolder, "youtube-" + stamp + "-%(id)s-%(title).80B.%(ext)s");
+            var ffmpegFolder = Path.GetDirectoryName(ffmpegPath) ?? _applicationFolder;
+            var arguments = new List<string>
+            {
+                "--extract-audio",
+                "--audio-format",
+                "mp3",
+                "--audio-quality",
+                "0",
+                "--no-playlist",
+                "--windows-filenames",
+                "--trim-filenames",
+                "120",
+                "--newline",
+                "--ffmpeg-location",
+                Quote(ffmpegFolder),
+                "-o",
+                Quote(outputTemplate),
+                Quote(youtubeUrl),
+            };
+
+            if (progress != null)
+            {
+                progress.Report(new CompressionProgress
+                {
+                    Percentage = 0,
+                    StatusText = "Starting YouTube import",
+                    LogLine = "yt-dlp " + string.Join(" ", arguments),
+                });
+            }
+
+            string lastMeaningfulLine = null;
+
+            using (var process = new Process())
+            using (cancellationToken.Register(() => TryKillProcess(process)))
+            {
+                process.StartInfo = new ProcessStartInfo
+                {
+                    FileName = ytDlpPath,
+                    Arguments = string.Join(" ", arguments),
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                };
+                process.EnableRaisingEvents = true;
+
+                var completion = new TaskCompletionSource<bool>();
+                Action<string> handleLine = delegate(string line)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        return;
+                    }
+
+                    lastMeaningfulLine = line.Trim();
+                    ParseYoutubeImportProgress(line, progress);
+                };
+
+                process.Exited += (sender, args) => completion.TrySetResult(true);
+                process.OutputDataReceived += (sender, args) => handleLine(args.Data);
+                process.ErrorDataReceived += (sender, args) => handleLine(args.Data);
+
+                if (!process.Start())
+                {
+                    throw new InvalidOperationException("Unable to start yt-dlp.");
+                }
+
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                await completion.Task;
+                process.WaitForExit();
+
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    CleanupYoutubeImportArtifacts(outputFolder, stamp);
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                if (process.ExitCode != 0)
+                {
+                    CleanupYoutubeImportArtifacts(outputFolder, stamp);
+                    throw new InvalidOperationException(!string.IsNullOrWhiteSpace(lastMeaningfulLine)
+                        ? lastMeaningfulLine
+                        : "yt-dlp exited with code " + process.ExitCode.ToString(CultureInfo.InvariantCulture) + ".");
+                }
+            }
+
+            var importedPath = ResolveYoutubeImportOutputPath(outputFolder, stamp);
+            if (string.IsNullOrWhiteSpace(importedPath) || !File.Exists(importedPath))
+            {
+                CleanupYoutubeImportArtifacts(outputFolder, stamp);
+                throw new InvalidOperationException("yt-dlp completed without creating the MP3 file.");
+            }
+
+            if (progress != null)
+            {
+                progress.Report(new CompressionProgress
+                {
+                    Percentage = 100,
+                    StatusText = "YouTube import complete",
+                    LogLine = "Created " + importedPath,
+                });
+            }
+
+            return new CompressionResult
+            {
+                OutputPath = importedPath,
+                Message = "Imported YouTube audio as MP3.",
+            };
         }
 
         public Task<float[]> GetWaveformPeaksAsync(AudioFileInfo info, int peakCount, CancellationToken cancellationToken)
@@ -995,6 +1171,80 @@ namespace AudioCompressor.Services
             }
         }
 
+        private static void ParseYoutubeImportProgress(string line, IProgress<CompressionProgress> progress)
+        {
+            if (progress == null || string.IsNullOrWhiteSpace(line))
+            {
+                return;
+            }
+
+            if (line.StartsWith("[download]", StringComparison.OrdinalIgnoreCase))
+            {
+                if (line.IndexOf("Destination", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    progress.Report(new CompressionProgress
+                    {
+                        IsIndeterminate = true,
+                        StatusText = "Preparing YouTube download",
+                        LogLine = line,
+                    });
+                    return;
+                }
+
+                var match = YoutubeDownloadPercentRegex.Match(line);
+                if (match.Success)
+                {
+                    double percentValue;
+                    if (double.TryParse(match.Groups["percent"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out percentValue))
+                    {
+                        var percentage = Clamp((int)Math.Round(percentValue, MidpointRounding.AwayFromZero), 0, 99);
+                        progress.Report(new CompressionProgress
+                        {
+                            Percentage = percentage,
+                            StatusText = "Downloading from YouTube",
+                        });
+                    }
+
+                    return;
+                }
+
+                if (line.IndexOf("already been downloaded", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    progress.Report(new CompressionProgress
+                    {
+                        Percentage = 100,
+                        StatusText = "Using existing YouTube download",
+                        LogLine = line,
+                    });
+                }
+
+                return;
+            }
+
+            if (line.StartsWith("[ExtractAudio]", StringComparison.OrdinalIgnoreCase) ||
+                line.StartsWith("[ffmpeg]", StringComparison.OrdinalIgnoreCase) ||
+                line.IndexOf("Post-process", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                progress.Report(new CompressionProgress
+                {
+                    IsIndeterminate = true,
+                    StatusText = "Extracting MP3 audio",
+                    LogLine = line,
+                });
+                return;
+            }
+
+            if (line.IndexOf("Deleting original file", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                progress.Report(new CompressionProgress
+                {
+                    IsIndeterminate = true,
+                    StatusText = "Cleaning up temporary video",
+                    LogLine = line,
+                });
+            }
+        }
+
         private string RunProcess(string fileName, string arguments, CancellationToken cancellationToken, int[] expectedExitCodes, bool readStdOut)
         {
             using (var process = new Process())
@@ -1080,6 +1330,42 @@ namespace AudioCompressor.Services
             return null;
         }
 
+        private string ResolveYoutubeImportToolPath()
+        {
+            return ResolveToolPath("yt-dlp.exe");
+        }
+
+        private static string ResolveYoutubeImportOutputPath(string outputFolder, string stamp)
+        {
+            if (string.IsNullOrWhiteSpace(outputFolder) || string.IsNullOrWhiteSpace(stamp) || !Directory.Exists(outputFolder))
+            {
+                return null;
+            }
+
+            try
+            {
+                var files = Directory.GetFiles(outputFolder, "youtube-" + stamp + "-*.mp3");
+                var newestPath = null as string;
+                var newestTimestamp = DateTime.MinValue;
+
+                foreach (var filePath in files)
+                {
+                    var lastWriteTime = File.GetLastWriteTimeUtc(filePath);
+                    if (newestPath == null || lastWriteTime > newestTimestamp)
+                    {
+                        newestPath = filePath;
+                        newestTimestamp = lastWriteTime;
+                    }
+                }
+
+                return newestPath;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static string EnsureUniquePath(string outputPath)
         {
             if (!File.Exists(outputPath))
@@ -1109,6 +1395,26 @@ namespace AudioCompressor.Services
                 if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
                 {
                     File.Delete(path);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void CleanupYoutubeImportArtifacts(string outputFolder, string stamp)
+        {
+            if (string.IsNullOrWhiteSpace(outputFolder) || string.IsNullOrWhiteSpace(stamp) || !Directory.Exists(outputFolder))
+            {
+                return;
+            }
+
+            try
+            {
+                var files = Directory.GetFiles(outputFolder, "youtube-" + stamp + "-*");
+                foreach (var filePath in files)
+                {
+                    TryDeleteFile(filePath);
                 }
             }
             catch

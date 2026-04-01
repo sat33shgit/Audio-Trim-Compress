@@ -17,11 +17,12 @@ namespace AudioCompressor
 
         private AudioFileInfo _currentInfo;
         private CompressionPlan _currentPlan;
-        private CancellationTokenSource _compressionCts;
+        private CancellationTokenSource _operationCts;
         private string _lastOutputPath;
 
         private Panel _dropPanel;
         private Label _toolStatusLabel;
+        private TextBox _youtubeUrlTextBox;
         private TextBox _inputPathTextBox;
         private TextBox _outputFolderTextBox;
         private Label _formatValueLabel;
@@ -41,6 +42,7 @@ namespace AudioCompressor
         private Label _targetSummaryLabel;
         private Label _warningLabel;
         private Label _outputPreviewLabel;
+        private Button _downloadYoutubeButton;
         private Button _browseInputButton;
         private Button _browseOutputButton;
         private Button _previewButton;
@@ -148,7 +150,7 @@ namespace AudioCompressor
             {
                 AutoSize = true,
                 MaximumSize = new Size(860, 0),
-                Text = "Compress audio files into smaller files while preserving the same file type. The quality guard blocks settings that would push lossy formats too far.",
+                Text = "Import a YouTube video as MP3 or load a local audio file, then trim, preview, and compress it while keeping the same file type.",
                 Font = new Font("Segoe UI", 10F, FontStyle.Regular, GraphicsUnit.Point),
                 ForeColor = Color.FromArgb(82, 92, 108),
                 Dock = DockStyle.Top,
@@ -171,14 +173,45 @@ namespace AudioCompressor
 
         private Control BuildInputGroup()
         {
-            var group = CreateGroupBox("1. Select Audio");
+            var group = CreateGroupBox("1. Create Or Select Source Audio");
             group.AutoSize = true;
             group.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             var layout = CreateSingleColumnLayout();
 
+            layout.Controls.Add(CreateFieldLabel("Import from YouTube"));
+            var youtubeRow = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                ColumnCount = 2,
+                AutoSize = true,
+            };
+            youtubeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            youtubeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            _youtubeUrlTextBox = new TextBox
+            {
+                Dock = DockStyle.Top,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+            };
+            _downloadYoutubeButton = CreateButton("Import URL", true);
+            _downloadYoutubeButton.Margin = new Padding(12, 0, 0, 0);
+            youtubeRow.Controls.Add(_youtubeUrlTextBox, 0, 0);
+            youtubeRow.Controls.Add(_downloadYoutubeButton, 1, 0);
+            layout.Controls.Add(youtubeRow);
+
+            layout.Controls.Add(new Label
+            {
+                AutoSize = true,
+                MaximumSize = new Size(860, 0),
+                ForeColor = Color.FromArgb(82, 92, 108),
+                Text = "Paste a YouTube URL and the app will download the video audio as MP3 into the current folder: " + GetYoutubeImportFolder() + ". You can skip this and load a local MP3 or audio file below.",
+                Margin = new Padding(0, 6, 0, 10),
+            });
+
             _dropPanel = new Panel
             {
-                Height = 118,
+                Height = 126,
                 Dock = DockStyle.Top,
                 BackColor = Color.FromArgb(236, 244, 255),
                 BorderStyle = BorderStyle.FixedSingle,
@@ -189,7 +222,7 @@ namespace AudioCompressor
             var dropLabel = new Label
             {
                 AutoSize = true,
-                Text = "Drop an audio file here or click Browse Audio",
+                Text = "Skip YouTube import and load a local audio file here",
                 Font = new Font("Segoe UI Semibold", 11F, FontStyle.Bold, GraphicsUnit.Point),
                 ForeColor = Color.FromArgb(26, 51, 100),
                 Location = new Point(18, 16),
@@ -198,12 +231,12 @@ namespace AudioCompressor
             var dropHint = new Label
             {
                 AutoSize = true,
-                Text = "MP3, M4A, AAC, FLAC, OGG, OPUS, WMA, WAV and MP2 are supported.",
+                Text = "Existing MP3 files go straight to trim. MP3, M4A, AAC, FLAC, OGG, OPUS, WMA, WAV and MP2 are supported.",
                 ForeColor = Color.FromArgb(82, 92, 108),
                 Location = new Point(18, 44),
             };
 
-            _browseInputButton = CreateButton("Browse Audio", true);
+            _browseInputButton = CreateButton("Browse Audio", false);
             _browseInputButton.Location = new Point(18, 70);
 
             _dropPanel.Controls.Add(dropLabel);
@@ -238,7 +271,7 @@ namespace AudioCompressor
                 AutoSize = true,
                 MaximumSize = new Size(860, 0),
                 ForeColor = Color.FromArgb(44, 56, 72),
-                Text = "Select an audio file to preview the output name.",
+                Text = "Import or select an audio file to preview the output name.",
             };
             layout.Controls.Add(_outputPreviewLabel);
 
@@ -248,7 +281,7 @@ namespace AudioCompressor
 
         private Control BuildMetadataGroup()
         {
-            var group = CreateGroupBox("2. Source Details");
+            var group = CreateGroupBox("Loaded Audio Details");
             group.AutoSize = true;
             group.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             var grid = new TableLayoutPanel
@@ -282,7 +315,7 @@ namespace AudioCompressor
 
         private Control BuildTrimGroup()
         {
-            var group = CreateGroupBox("3. Trim And Preview");
+            var group = CreateGroupBox("2. Trim And Preview");
             group.AutoSize = true;
             group.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             var layout = CreateSingleColumnLayout();
@@ -324,7 +357,7 @@ namespace AudioCompressor
                 AutoSize = true,
                 MaximumSize = new Size(860, 0),
                 ForeColor = Color.FromArgb(44, 56, 72),
-                Text = "Load a file and drag the two handles to choose the trim and preview range.",
+                Text = "Import from YouTube or load a local file, then drag the two handles to choose the trim and preview range.",
                 Margin = new Padding(0, 8, 0, 0),
             };
             layout.Controls.Add(_trimSummaryLabel);
@@ -346,7 +379,7 @@ namespace AudioCompressor
 
         private Control BuildCompressionGroup()
         {
-            var group = CreateGroupBox("4. Compression");
+            var group = CreateGroupBox("3. Compression");
             group.AutoSize = true;
             group.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             var layout = CreateSingleColumnLayout();
@@ -400,7 +433,7 @@ namespace AudioCompressor
                 AutoSize = true,
                 MaximumSize = new Size(860, 0),
                 ForeColor = Color.FromArgb(44, 56, 72),
-                Text = "Load a file to preview the target bitrate.",
+                Text = "Import or load a file to preview the target bitrate.",
             };
             layout.Controls.Add(_targetSummaryLabel);
 
@@ -420,7 +453,7 @@ namespace AudioCompressor
 
         private Control BuildActionGroup()
         {
-            var group = CreateGroupBox("5. Run");
+            var group = CreateGroupBox("4. Run");
             group.AutoSize = true;
             group.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             var layout = CreateSingleColumnLayout();
@@ -600,6 +633,15 @@ namespace AudioCompressor
 
         private void HookEvents()
         {
+            _downloadYoutubeButton.Click += async (sender, args) => await ImportYoutubeAudioAsync();
+            _youtubeUrlTextBox.KeyDown += async (sender, args) =>
+            {
+                if (args.KeyCode == Keys.Enter)
+                {
+                    args.SuppressKeyPress = true;
+                    await ImportYoutubeAudioAsync();
+                }
+            };
             _browseInputButton.Click += async (sender, args) => await BrowseForInputAsync();
             _browseOutputButton.Click += BrowseForOutputFolder;
             _trimRangeSelector.SelectionChanged += TrimRangeSelectorOnSelectionChanged;
@@ -611,7 +653,7 @@ namespace AudioCompressor
             _compressionNumeric.ValueChanged += CompressionNumericOnValueChanged;
             _qualityGuardCheckBox.CheckedChanged += (sender, args) => UpdateCompressionPreview();
             _compressButton.Click += async (sender, args) => await CompressAsync();
-            _cancelButton.Click += (sender, args) => CancelCompression();
+            _cancelButton.Click += (sender, args) => CancelOperation();
             _openFolderButton.Click += OpenOutputFolder;
             _dropPanel.DragEnter += DropPanelOnDragEnter;
             _dropPanel.DragDrop += async (sender, args) => await DropPanelOnDragDropAsync(args);
@@ -624,11 +666,70 @@ namespace AudioCompressor
             base.OnFormClosing(e);
         }
 
+        private async Task ImportYoutubeAudioAsync()
+        {
+            string youtubeUrl;
+            string validationMessage;
+            if (!TryGetYoutubeUrl(out youtubeUrl, out validationMessage))
+            {
+                MessageBox.Show(this, validationMessage, "Invalid YouTube URL", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string youtubeMessage;
+            if (!_service.IsYoutubeImportReady(out youtubeMessage))
+            {
+                RefreshToolStatus();
+                MessageBox.Show(this, youtubeMessage, "YouTube import unavailable", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            _operationCts = new CancellationTokenSource();
+            _lastOutputPath = null;
+            StopPreviewPlayback();
+            ToggleRunningState(true);
+            UpdateProgress(new CompressionProgress { IsIndeterminate = true, StatusText = "Starting YouTube import" });
+            AppendLog("Starting YouTube import for " + youtubeUrl);
+
+            try
+            {
+                var progress = new Progress<CompressionProgress>(UpdateProgress);
+                var result = await _service.ImportYoutubeAudioAsync(youtubeUrl, GetYoutubeImportFolder(), progress, _operationCts.Token);
+                _lastOutputPath = result.OutputPath;
+                AppendLog(result.Message);
+                AppendLog("Imported file: " + result.OutputPath);
+
+                UpdateProgress(new CompressionProgress { IsIndeterminate = true, StatusText = "Analyzing imported MP3" });
+                var loaded = await LoadAudioFileAsync(result.OutputPath, false);
+                if (loaded)
+                {
+                    UpdateProgress(new CompressionProgress { Percentage = 100, StatusText = "YouTube import complete" });
+                    MessageBox.Show(this, result.Message, "YouTube import complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                UpdateProgress(new CompressionProgress { Percentage = 0, StatusText = "YouTube import canceled" });
+                AppendLog("YouTube import canceled by the user.");
+            }
+            catch (Exception ex)
+            {
+                UpdateProgress(new CompressionProgress { Percentage = 0, StatusText = "YouTube import failed" });
+                AppendLog("YouTube import failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "YouTube import failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                DisposeOperationCancellationSource();
+                ToggleRunningState(false);
+            }
+        }
+
         private async Task BrowseForInputAsync()
         {
             using (var dialog = new OpenFileDialog())
             {
-                dialog.Title = "Select audio file";
+                dialog.Title = "Select local audio file";
                 dialog.Filter = "Audio Files|*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.opus;*.wma;*.wav;*.mp2;*.aif;*.aiff|All Files|*.*";
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
@@ -652,6 +753,50 @@ namespace AudioCompressor
                     UpdateCompressionPreview();
                 }
             }
+        }
+
+        private static string GetYoutubeImportFolder()
+        {
+            var folder = Environment.CurrentDirectory;
+            if (string.IsNullOrWhiteSpace(folder))
+            {
+                folder = AppDomain.CurrentDomain.BaseDirectory;
+            }
+
+            return folder;
+        }
+
+        private bool TryGetYoutubeUrl(out string youtubeUrl, out string errorMessage)
+        {
+            youtubeUrl = _youtubeUrlTextBox.Text != null ? _youtubeUrlTextBox.Text.Trim() : string.Empty;
+            errorMessage = string.Empty;
+
+            if (string.IsNullOrWhiteSpace(youtubeUrl))
+            {
+                errorMessage = "Paste a YouTube URL first.";
+                return false;
+            }
+
+            Uri uri;
+            if (!Uri.TryCreate(youtubeUrl, UriKind.Absolute, out uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                errorMessage = "Enter a valid http or https URL.";
+                return false;
+            }
+
+            var host = (uri.Host ?? string.Empty).ToLowerInvariant();
+            if (host != "youtu.be" &&
+                host != "youtube.com" &&
+                host != "www.youtube.com" &&
+                host != "m.youtube.com" &&
+                host != "music.youtube.com")
+            {
+                errorMessage = "Enter a YouTube URL from youtube.com or youtu.be.";
+                return false;
+            }
+
+            return true;
         }
 
         private void TrimRangeSelectorOnSelectionChanged(object sender, EventArgs e)
@@ -762,7 +907,7 @@ namespace AudioCompressor
             if (_currentInfo == null)
             {
                 _trimRangeValueLabel.Text = "Start 00:00:00 | End 00:00:00";
-                _trimSummaryLabel.Text = "Load a file and drag the green handles to choose the trim and preview range.";
+                _trimSummaryLabel.Text = "Import from YouTube or load a local file, then drag the green handles to choose the trim and preview range.";
                 return;
             }
 
@@ -872,9 +1017,9 @@ namespace AudioCompressor
             string playbackMessage;
             var playbackReady = _service.IsPlaybackReady(out playbackMessage);
 
-            _previewButton.Enabled = hasFile && playbackReady && _compressionCts == null && !_isBusy;
-            _resetTrimButton.Enabled = hasFile && _compressionCts == null && !_isBusy;
-            _trimRangeSelector.Enabled = hasFile && _compressionCts == null && !_isBusy;
+            _previewButton.Enabled = hasFile && playbackReady && _operationCts == null && !_isBusy;
+            _resetTrimButton.Enabled = hasFile && _operationCts == null && !_isBusy;
+            _trimRangeSelector.Enabled = hasFile && _operationCts == null && !_isBusy;
 
             if (!hasFile)
             {
@@ -894,15 +1039,24 @@ namespace AudioCompressor
             }
         }
 
-        private async Task LoadAudioFileAsync(string inputPath)
+        private Task LoadAudioFileAsync(string inputPath)
+        {
+            return LoadAudioFileAsync(inputPath, true);
+        }
+
+        private async Task<bool> LoadAudioFileAsync(string inputPath, bool manageBusyState)
         {
             if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
             {
-                return;
+                return false;
             }
 
             StopPreviewPlayback();
-            ToggleRunningState(true, true);
+            if (manageBusyState)
+            {
+                ToggleRunningState(true, true);
+            }
+
             AppendLog("Analyzing " + inputPath);
 
             try
@@ -929,6 +1083,7 @@ namespace AudioCompressor
                 ConfigureTrimControls();
                 UpdateCompressionPreview();
                 AppendLog("Loaded " + _currentInfo.DisplayName + " (" + _currentInfo.DisplayFormatSummary + ")");
+                return true;
             }
             catch (Exception ex)
             {
@@ -939,10 +1094,14 @@ namespace AudioCompressor
                 UpdateCompressionPreview();
                 AppendLog("Analysis failed: " + ex.Message);
                 MessageBox.Show(this, ex.Message, "Unable to read the file", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
             finally
             {
-                ToggleRunningState(false);
+                if (manageBusyState)
+                {
+                    ToggleRunningState(false);
+                }
             }
         }
 
@@ -950,7 +1109,7 @@ namespace AudioCompressor
         {
             if (_currentInfo == null)
             {
-                MessageBox.Show(this, "Select an audio file first.", "No file selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Import or select an audio file first.", "No file selected", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -979,7 +1138,7 @@ namespace AudioCompressor
                 return;
             }
 
-            _compressionCts = new CancellationTokenSource();
+            _operationCts = new CancellationTokenSource();
             _lastOutputPath = null;
             StopPreviewPlayback();
             ToggleRunningState(true);
@@ -1004,7 +1163,7 @@ namespace AudioCompressor
                 };
 
                 var progress = new Progress<CompressionProgress>(UpdateProgress);
-                var result = await _service.CompressAsync(options, progress, _compressionCts.Token);
+                var result = await _service.CompressAsync(options, progress, _operationCts.Token);
                 _lastOutputPath = result.OutputPath;
                 AppendLog(result.Message);
                 if (!string.IsNullOrWhiteSpace(result.WarningMessage))
@@ -1027,22 +1186,26 @@ namespace AudioCompressor
             }
             finally
             {
-                if (_compressionCts != null)
-                {
-                    _compressionCts.Dispose();
-                    _compressionCts = null;
-                }
-
+                DisposeOperationCancellationSource();
                 ToggleRunningState(false);
             }
         }
 
-        private void CancelCompression()
+        private void CancelOperation()
         {
-            if (_compressionCts != null && !_compressionCts.IsCancellationRequested)
+            if (_operationCts != null && !_operationCts.IsCancellationRequested)
             {
                 AppendLog("Cancel requested.");
-                _compressionCts.Cancel();
+                _operationCts.Cancel();
+            }
+        }
+
+        private void DisposeOperationCancellationSource()
+        {
+            if (_operationCts != null)
+            {
+                _operationCts.Dispose();
+                _operationCts = null;
             }
         }
 
@@ -1337,14 +1500,17 @@ namespace AudioCompressor
         private void RefreshToolStatus()
         {
             string compressionMessage;
-            var ready = _service.IsReady(out compressionMessage);
+            var compressionReady = _service.IsReady(out compressionMessage);
             string playbackMessage;
             var playbackReady = _service.IsPlaybackReady(out playbackMessage);
+            string youtubeMessage;
+            var youtubeReady = _service.IsYoutubeImportReady(out youtubeMessage);
+            var allToolsReady = compressionReady && playbackReady && youtubeReady;
 
-            _toolStatusLabel.Text = ready
-                ? compressionMessage + " " + playbackMessage
-                : compressionMessage;
-            _toolStatusLabel.ForeColor = ready ? Color.FromArgb(16, 108, 56) : Color.FromArgb(176, 84, 0);
+            _toolStatusLabel.Text = compressionMessage + " " + playbackMessage + " " + youtubeMessage;
+            _toolStatusLabel.ForeColor = allToolsReady ? Color.FromArgb(16, 108, 56) : Color.FromArgb(176, 84, 0);
+            _youtubeUrlTextBox.AccessibleDescription = youtubeMessage;
+            _downloadYoutubeButton.Enabled = !_isBusy && youtubeReady;
         }
 
         private void FillMetadata(AudioFileInfo info)
@@ -1363,10 +1529,10 @@ namespace AudioCompressor
             if (_currentInfo == null)
             {
                 _currentPlan = null;
-                _targetSummaryLabel.Text = "Load a file to preview the target bitrate.";
+                _targetSummaryLabel.Text = "Import or load a file to preview the target bitrate.";
                 _warningLabel.Text = "The app preserves the same file extension as the input file.";
                 _warningLabel.ForeColor = Color.FromArgb(82, 94, 112);
-                _outputPreviewLabel.Text = "Select an audio file to preview the output name.";
+                _outputPreviewLabel.Text = "Import or select an audio file to preview the output name.";
                 _compressButton.Enabled = false;
                 UpdateTrimSummary();
                 UpdatePreviewControlState();
@@ -1452,6 +1618,11 @@ namespace AudioCompressor
         private void ToggleRunningState(bool running, bool analysisOnly = false)
         {
             _isBusy = running;
+            string youtubeMessage;
+            var youtubeReady = _service.IsYoutubeImportReady(out youtubeMessage);
+            _youtubeUrlTextBox.AccessibleDescription = youtubeMessage;
+            _youtubeUrlTextBox.Enabled = !running;
+            _downloadYoutubeButton.Enabled = !running && youtubeReady;
             _browseInputButton.Enabled = !running;
             _browseOutputButton.Enabled = !running;
             _compressionTrackBar.Enabled = !running;
