@@ -796,6 +796,116 @@ namespace AudioCompressor
                 return false;
             }
 
+            var normalizedUrl = null as string;
+            if (!TryNormalizeYoutubeVideoUrl(uri, out normalizedUrl))
+            {
+                errorMessage = "Enter a YouTube video URL, for example https://www.youtube.com/watch?v=VIDEO_ID.";
+                return false;
+            }
+
+            youtubeUrl = normalizedUrl;
+            return true;
+        }
+
+        private static bool TryNormalizeYoutubeVideoUrl(Uri uri, out string normalizedUrl)
+        {
+            normalizedUrl = null;
+
+            var host = (uri.Host ?? string.Empty).ToLowerInvariant();
+            var videoId = string.Empty;
+
+            if (host == "youtu.be")
+            {
+                videoId = GetFirstPathSegment(uri);
+            }
+            else
+            {
+                videoId = GetQueryValue(uri.Query, "v");
+                if (string.IsNullOrWhiteSpace(videoId))
+                {
+                    videoId = GetVideoIdFromKnownYoutubePath(uri);
+                }
+            }
+
+            if (!IsValidYoutubeVideoId(videoId))
+            {
+                return false;
+            }
+
+            normalizedUrl = "https://www.youtube.com/watch?v=" + videoId;
+            return true;
+        }
+
+        private static string GetVideoIdFromKnownYoutubePath(Uri uri)
+        {
+            var segments = uri.AbsolutePath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length < 2)
+            {
+                return string.Empty;
+            }
+
+            var firstSegment = segments[0].ToLowerInvariant();
+            if (firstSegment == "shorts" || firstSegment == "embed" || firstSegment == "live")
+            {
+                return segments[1];
+            }
+
+            return string.Empty;
+        }
+
+        private static string GetFirstPathSegment(Uri uri)
+        {
+            var segments = uri.AbsolutePath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            return segments.Length > 0 ? segments[0] : string.Empty;
+        }
+
+        private static string GetQueryValue(string query, string key)
+        {
+            if (string.IsNullOrWhiteSpace(query) || string.IsNullOrWhiteSpace(key))
+            {
+                return string.Empty;
+            }
+
+            var trimmedQuery = query[0] == '?' ? query.Substring(1) : query;
+            var pairs = trimmedQuery.Split(new[] { '&' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var pair in pairs)
+            {
+                var separatorIndex = pair.IndexOf('=');
+                var name = separatorIndex >= 0 ? pair.Substring(0, separatorIndex) : pair;
+                if (!string.Equals(Uri.UnescapeDataString(name), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var value = separatorIndex >= 0 ? pair.Substring(separatorIndex + 1) : string.Empty;
+                return Uri.UnescapeDataString(value.Replace("+", " "));
+            }
+
+            return string.Empty;
+        }
+
+        private static bool IsValidYoutubeVideoId(string videoId)
+        {
+            if (string.IsNullOrWhiteSpace(videoId) || videoId.Length != 11)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < videoId.Length; i++)
+            {
+                var ch = videoId[i];
+                if ((ch >= 'A' && ch <= 'Z') ||
+                    (ch >= 'a' && ch <= 'z') ||
+                    (ch >= '0' && ch <= '9') ||
+                    ch == '_' ||
+                    ch == '-')
+                {
+                    continue;
+                }
+
+                return false;
+            }
+
             return true;
         }
 

@@ -121,12 +121,15 @@ namespace AudioCompressor.Services
             var ffmpegFolder = Path.GetDirectoryName(ffmpegPath) ?? _applicationFolder;
             var arguments = new List<string>
             {
+                "--ignore-config",
                 "--extract-audio",
                 "--audio-format",
                 "mp3",
                 "--audio-quality",
                 "0",
                 "--no-playlist",
+                "--extractor-args",
+                "youtube:player_client=android",
                 "--windows-filenames",
                 "--trim-filenames",
                 "120",
@@ -201,9 +204,7 @@ namespace AudioCompressor.Services
                 if (process.ExitCode != 0)
                 {
                     CleanupYoutubeImportArtifacts(outputFolder, stamp);
-                    throw new InvalidOperationException(!string.IsNullOrWhiteSpace(lastMeaningfulLine)
-                        ? lastMeaningfulLine
-                        : "yt-dlp exited with code " + process.ExitCode.ToString(CultureInfo.InvariantCulture) + ".");
+                    throw new InvalidOperationException(FormatYoutubeImportError(lastMeaningfulLine, process.ExitCode));
                 }
             }
 
@@ -1333,6 +1334,29 @@ namespace AudioCompressor.Services
         private string ResolveYoutubeImportToolPath()
         {
             return ResolveToolPath("yt-dlp.exe");
+        }
+
+        private static string FormatYoutubeImportError(string lastMeaningfulLine, int exitCode)
+        {
+            var fallback = "yt-dlp exited with code " + exitCode.ToString(CultureInfo.InvariantCulture) + ".";
+            if (string.IsNullOrWhiteSpace(lastMeaningfulLine))
+            {
+                return fallback;
+            }
+
+            var message = lastMeaningfulLine.Trim();
+            var lowerMessage = message.ToLowerInvariant();
+            if (lowerMessage.Contains("this video is not available") ||
+                lowerMessage.Contains("video unavailable") ||
+                lowerMessage.Contains("sign in to confirm") ||
+                lowerMessage.Contains("private video") ||
+                lowerMessage.Contains("members-only"))
+            {
+                return message + Environment.NewLine + Environment.NewLine +
+                    "The app sent a direct YouTube video URL to yt-dlp, but YouTube did not provide downloadable audio. Update yt-dlp.exe, then try again. If the video needs sign-in, age verification, membership access, or is blocked in your region, choose a publicly available YouTube video.";
+            }
+
+            return message;
         }
 
         private static string ResolveYoutubeImportOutputPath(string outputFolder, string stamp)
