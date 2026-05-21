@@ -75,7 +75,7 @@ namespace AudioCompressor
 
         public MainForm()
         {
-            Text = "Audio Compressor";
+            Text = "Audio Compressor v1.1";
             MinimumSize = new Size(980, 720);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(245, 247, 250);
@@ -140,7 +140,7 @@ namespace AudioCompressor
             var title = new Label
             {
                 AutoSize = true,
-                Text = "Audio Compressor",
+                Text = "Audio Compressor v1.1",
                 Font = new Font("Segoe UI Semibold", 22F, FontStyle.Bold, GraphicsUnit.Point),
                 ForeColor = Color.FromArgb(22, 30, 42),
                 Dock = DockStyle.Top,
@@ -1223,7 +1223,17 @@ namespace AudioCompressor
                 return;
             }
 
-            var plan = _service.CreatePlan(_currentInfo, GetCompressionPercent(), _qualityGuardCheckBox.Checked);
+            double trimStartSeconds;
+            double trimEndSeconds;
+            bool hasTrim;
+            string trimError;
+            if (!TryGetTrimSelection(out trimStartSeconds, out trimEndSeconds, out hasTrim, out trimError))
+            {
+                MessageBox.Show(this, trimError, "Invalid trim range", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var plan = _service.CreatePlan(_currentInfo, GetCompressionPercent(), _qualityGuardCheckBox.Checked, hasTrim);
             if (!plan.CanProceed)
             {
                 UpdateCompressionPreview();
@@ -1235,16 +1245,6 @@ namespace AudioCompressor
             if (string.IsNullOrWhiteSpace(outputPath))
             {
                 MessageBox.Show(this, "Choose a valid output folder.", "Invalid output folder", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            double trimStartSeconds;
-            double trimEndSeconds;
-            bool hasTrim;
-            string trimError;
-            if (!TryGetTrimSelection(out trimStartSeconds, out trimEndSeconds, out hasTrim, out trimError))
-            {
-                MessageBox.Show(this, trimError, "Invalid trim range", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -1649,12 +1649,13 @@ namespace AudioCompressor
                 return;
             }
 
-            _currentPlan = _service.CreatePlan(_currentInfo, GetCompressionPercent(), _qualityGuardCheckBox.Checked);
             double trimStartSeconds;
             double trimEndSeconds;
             bool hasTrim;
             string trimError;
             var trimIsValid = TryGetTrimSelection(out trimStartSeconds, out trimEndSeconds, out hasTrim, out trimError);
+            _currentPlan = _service.CreatePlan(_currentInfo, GetCompressionPercent(), _qualityGuardCheckBox.Checked, hasTrim);
+            var trimOnlyExport = hasTrim && GetCompressionPercent() <= 0;
 
             _targetSummaryLabel.Text = hasTrim && trimIsValid
                 ? _currentPlan.Summary + " Selected duration: " + AudioFileInfo.FormatTimecode(trimEndSeconds - trimStartSeconds) + "."
@@ -1667,14 +1668,24 @@ namespace AudioCompressor
             }
             else if (string.IsNullOrWhiteSpace(_currentPlan.WarningMessage))
             {
-                _warningLabel.Text = _qualityGuardCheckBox.Checked
-                    ? "Quality guard is active. Unsafe bitrate targets will be clamped or blocked."
-                    : "Quality guard is disabled. The chosen percentage will be applied as aggressively as the file type allows.";
-                _warningLabel.ForeColor = _qualityGuardCheckBox.Checked ? Color.FromArgb(16, 108, 56) : Color.FromArgb(156, 73, 0);
+                if (trimOnlyExport)
+                {
+                    _warningLabel.Text = "Trim-only export is enabled. The selected range will be saved without re-encoding.";
+                    _warningLabel.ForeColor = Color.FromArgb(16, 108, 56);
+                }
+                else
+                {
+                    _warningLabel.Text = _qualityGuardCheckBox.Checked
+                        ? "Quality guard is active. Unsafe bitrate targets will be clamped or blocked."
+                        : "Quality guard is disabled. The chosen percentage will be applied as aggressively as the file type allows.";
+                    _warningLabel.ForeColor = _qualityGuardCheckBox.Checked ? Color.FromArgb(16, 108, 56) : Color.FromArgb(156, 73, 0);
+                }
             }
             else
             {
-                _warningLabel.Text = _currentPlan.WarningMessage;
+                _warningLabel.Text = trimOnlyExport
+                    ? "Trim-only export is enabled. The selected range will be saved without re-encoding."
+                    : _currentPlan.WarningMessage;
                 _warningLabel.ForeColor = _currentPlan.CanProceed ? Color.FromArgb(156, 73, 0) : Color.FromArgb(168, 0, 0);
             }
 

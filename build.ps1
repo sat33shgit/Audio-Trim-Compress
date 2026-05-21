@@ -11,7 +11,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$msbuild = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\MSBuild.exe"
+$msbuild = "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\MSBuild.exe"
 $projectFile = Join-Path $projectRoot "AudioCompressor.csproj"
 $outputRoot = Join-Path $projectRoot "dist\AudioCompressor"
 

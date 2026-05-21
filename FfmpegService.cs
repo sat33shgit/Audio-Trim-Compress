@@ -427,7 +427,7 @@ namespace AudioCompressor.Services
             }, cancellationToken);
         }
 
-        public CompressionPlan CreatePlan(AudioFileInfo info, int reductionPercent, bool protectQuality)
+        public CompressionPlan CreatePlan(AudioFileInfo info, int reductionPercent, bool protectQuality, bool hasTrim = false)
         {
             if (info == null)
             {
@@ -442,6 +442,17 @@ namespace AudioCompressor.Services
             var extension = Path.GetExtension(info.InputPath).ToLowerInvariant();
             var safePercent = Clamp(reductionPercent, 0, 80);
             var inputBitrate = info.BitrateKbps ?? EstimateBitrate(info);
+
+            if (safePercent <= 0 && hasTrim)
+            {
+                return new CompressionPlan
+                {
+                    CanProceed = true,
+                    Summary = "Trim-only export will keep the original audio stream without recompression.",
+                    EncoderArguments = "-c:a copy",
+                    WarningMessage = "Zero compression is enabled. The trimmed file will be saved without re-encoding.",
+                };
+            }
 
             if (extension == ".flac")
             {
@@ -504,7 +515,7 @@ namespace AudioCompressor.Services
                 ? Math.Max(0, (int)Math.Round((1 - (targetBitrate / (double)inputBitrate)) * 100, MidpointRounding.AwayFromZero))
                 : 0;
 
-            if (targetBitrate >= inputBitrate && protectQuality)
+            if (targetBitrate >= inputBitrate && protectQuality && !hasTrim)
             {
                 return new CompressionPlan
                 {
@@ -575,15 +586,14 @@ namespace AudioCompressor.Services
             }
 
             var info = await InspectAsync(options.InputPath, cancellationToken);
-            var plan = CreatePlan(info, options.ReductionPercent, options.ProtectQuality);
+            double trimStartSeconds;
+            double trimEndSeconds;
+            var hasTrim = TryGetTrimRange(info, options, out trimStartSeconds, out trimEndSeconds);
+            var plan = CreatePlan(info, options.ReductionPercent, options.ProtectQuality, hasTrim);
             if (!plan.CanProceed)
             {
                 throw new InvalidOperationException(plan.WarningMessage ?? "Unable to build a compression plan for the selected file.");
             }
-
-            double trimStartSeconds;
-            double trimEndSeconds;
-            var hasTrim = TryGetTrimRange(info, options, out trimStartSeconds, out trimEndSeconds);
 
             var outputDirectory = Path.GetDirectoryName(options.OutputPath);
             if (string.IsNullOrWhiteSpace(outputDirectory))
