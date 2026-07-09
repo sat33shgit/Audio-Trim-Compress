@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -47,6 +46,9 @@ namespace AudioCompressor
         private Button _browseOutputButton;
         private Button _previewButton;
         private Button _resetTrimButton;
+        private Button _zoomInButton;
+        private Button _zoomOutButton;
+        private Button _zoomFitButton;
         private Button _compressButton;
         private Button _cancelButton;
         private Button _openFolderButton;
@@ -69,9 +71,6 @@ namespace AudioCompressor
             Playing,
             Paused
         }
-
-        [DllImport("ntdll.dll", SetLastError = true)]
-        private static extern int NtSuspendProcess(IntPtr processHandle);
 
         public MainForm()
         {
@@ -348,9 +347,26 @@ namespace AudioCompressor
 
             _previewButton = CreateButton("Play Preview", true);
             _resetTrimButton = CreateButton("Reset Trim", false);
+            _zoomInButton = CreateButton("Zoom In (+)", false);
+            _zoomOutButton = CreateButton("Zoom Out (-)", false);
+            _zoomFitButton = CreateButton("Zoom to Fit", false);
             previewRow.Controls.Add(_previewButton);
             previewRow.Controls.Add(_resetTrimButton);
+            previewRow.Controls.Add(_zoomInButton);
+            previewRow.Controls.Add(_zoomOutButton);
+            previewRow.Controls.Add(_zoomFitButton);
             layout.Controls.Add(previewRow);
+
+            var zoomHintLabel = new Label
+            {
+                AutoSize = true,
+                MaximumSize = new Size(860, 0),
+                ForeColor = Color.FromArgb(120, 130, 142),
+                Font = new Font("Segoe UI", 8F, FontStyle.Italic, GraphicsUnit.Point),
+                Text = "Tip: Ctrl + mouse wheel zooms in/out on the waveform; mouse wheel or middle-drag pans while zoomed in.",
+                Margin = new Padding(0, 2, 0, 0),
+            };
+            layout.Controls.Add(zoomHintLabel);
 
             _trimSummaryLabel = new Label
             {
@@ -648,6 +664,10 @@ namespace AudioCompressor
             _trimRangeSelector.PlayheadChanged += TrimRangeSelectorOnPlayheadChanged;
             _previewButton.Click += PreviewButtonOnClick;
             _resetTrimButton.Click += (sender, args) => ResetTrimSelection();
+            _zoomInButton.Click += (sender, args) => { _trimRangeSelector.ZoomIn(); UpdateZoomButtonState(); };
+            _zoomOutButton.Click += (sender, args) => { _trimRangeSelector.ZoomOut(); UpdateZoomButtonState(); };
+            _zoomFitButton.Click += (sender, args) => { _trimRangeSelector.ZoomToFit(); UpdateZoomButtonState(); };
+            _trimRangeSelector.ZoomChanged += (sender, args) => UpdateZoomButtonState();
             _previewTimer.Tick += PreviewTimerOnTick;
             _compressionTrackBar.Scroll += CompressionTrackBarOnScroll;
             _compressionNumeric.ValueChanged += CompressionNumericOnValueChanged;
@@ -940,6 +960,15 @@ namespace AudioCompressor
                 return;
             }
 
+            if (_previewState == PreviewState.Paused)
+            {
+                // Scrubbing while paused moves the point Resume will continue from.
+                _previewSelectionStartSeconds = _trimRangeSelector.PlayheadSeconds;
+                _previewElapsedBeforePauseSeconds = 0;
+                _previewStatusLabel.Text = "Preview paused at " + AudioFileInfo.FormatTimecode(_trimRangeSelector.PlayheadSeconds) + ".";
+                return;
+            }
+
             if (_previewState == PreviewState.Stopped)
             {
                 UpdatePreviewStatusForStoppedState();
@@ -956,9 +985,9 @@ namespace AudioCompressor
             {
                 PausePreview();
             }
-            else
+            else if (_previewState == PreviewState.Paused)
             {
-                StopPreviewPlayback();
+                ResumePreview();
             }
         }
 
@@ -1121,6 +1150,11 @@ namespace AudioCompressor
                 " to " + AudioFileInfo.FormatTimecode(GetTrimEndSeconds()) + ".";
         }
 
+        private void UpdateZoomButtonState()
+        {
+            UpdatePreviewControlState();
+        }
+
         private void UpdatePreviewControlState()
         {
             var hasFile = _currentInfo != null;
@@ -1130,6 +1164,11 @@ namespace AudioCompressor
             _previewButton.Enabled = hasFile && playbackReady && _operationCts == null && !_isBusy;
             _resetTrimButton.Enabled = hasFile && _operationCts == null && !_isBusy;
             _trimRangeSelector.Enabled = hasFile && _operationCts == null && !_isBusy;
+
+            var zoomControlsEnabled = hasFile && _operationCts == null && !_isBusy;
+            _zoomInButton.Enabled = zoomControlsEnabled && _trimRangeSelector.CanZoomIn;
+            _zoomOutButton.Enabled = zoomControlsEnabled && _trimRangeSelector.CanZoomOut;
+            _zoomFitButton.Enabled = zoomControlsEnabled && _trimRangeSelector.CanZoomOut;
 
             if (!hasFile)
             {
@@ -1141,7 +1180,7 @@ namespace AudioCompressor
             }
             else if (_previewState == PreviewState.Paused)
             {
-                _previewButton.Text = "Stop Preview";
+                _previewButton.Text = "Resume Preview";
             }
             else
             {
@@ -1473,10 +1512,15 @@ namespace AudioCompressor
 
             try
             {
-                NtSuspendProcess(_previewProcess.Handle);
-                _previewState = PreviewState.Paused;
                 _previewElapsedBeforePauseSeconds += (DateTime.UtcNow - _previewStartedAtUtc).TotalSeconds;
+
+                // ffplay pushes audio into the OS audio engine ahead of playback, so suspending the
+                // process (NtSuspendProcess) does not reliably stop sound that has already been handed
+                // off to the audio device. Killing the process guarantees playback stops immediately.
                 _previewTimer.Stop();
+                ReleasePreviewProcess();
+
+                _previewState = PreviewState.Paused;
                 _previewStatusLabel.Text = "Preview paused.";
                 AppendLog("Preview paused.");
             }
@@ -1484,6 +1528,41 @@ namespace AudioCompressor
             {
                 AppendLog("Unable to pause preview: " + ex.Message);
                 MessageBox.Show(this, ex.Message, "Pause failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                UpdatePreviewControlState();
+            }
+        }
+
+        private void ResumePreview()
+        {
+            if (_currentInfo == null || _previewState != PreviewState.Paused)
+            {
+                return;
+            }
+
+            var resumeStartSeconds = _previewSelectionStartSeconds + _previewElapsedBeforePauseSeconds;
+            if (resumeStartSeconds >= _previewSelectionEndSeconds - 0.05d)
+            {
+                // Paused at (or past) the end of the range; start over from the beginning of the trim selection.
+                StopPreviewPlayback();
+                PlayPreview();
+                return;
+            }
+
+            try
+            {
+                StartPreviewPlayback(resumeStartSeconds, _previewSelectionEndSeconds, true);
+                _previewStatusLabel.Text = "Resumed preview at " + AudioFileInfo.FormatTimecode(resumeStartSeconds) + ".";
+                AppendLog("Preview resumed at " + AudioFileInfo.FormatTimecode(resumeStartSeconds) + ".");
+            }
+            catch (Exception ex)
+            {
+                _previewState = PreviewState.Stopped;
+                _previewStatusLabel.Text = "Preview failed.";
+                AppendLog("Resume preview failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Preview failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {

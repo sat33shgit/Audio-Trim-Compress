@@ -14,12 +14,21 @@ namespace AudioCompressor
         private const int HandleHeight = 20;
         private const int PlayheadHitPadding = 8;
 
+        private const double MinZoomFactor = 1.0d;
+        private const double MaxZoomFactor = 60.0d;
+        private const double ZoomStepMultiplier = 1.6d;
+
         private DragTarget _dragTarget;
         private double _maximumSeconds = 1;
         private double _selectionStartSeconds;
         private double _selectionEndSeconds = 1;
         private double _playheadSeconds = -1;
         private float[] _waveformPeaks = new float[0];
+        private double _zoomFactor = 1.0d;
+        private double _viewStartSeconds;
+        private bool _isPanning;
+        private int _panStartX;
+        private double _panStartViewStartSeconds;
 
         private enum DragTarget
         {
@@ -40,6 +49,7 @@ namespace AudioCompressor
 
         public event EventHandler SelectionChanged;
         public event EventHandler PlayheadChanged;
+        public event EventHandler ZoomChanged;
 
         public double MaximumSeconds
         {
@@ -54,7 +64,125 @@ namespace AudioCompressor
 
                 _maximumSeconds = nextValue;
                 SetSelectionInternal(_selectionStartSeconds, _selectionEndSeconds, false);
+                SetZoomInternal(1.0d, 0, false);
                 Invalidate();
+            }
+        }
+
+        public double ZoomFactor
+        {
+            get { return _zoomFactor; }
+        }
+
+        public double ViewWindowSeconds
+        {
+            get { return _maximumSeconds / _zoomFactor; }
+        }
+
+        public double ViewStartSeconds
+        {
+            get { return _viewStartSeconds; }
+        }
+
+        public bool CanZoomIn
+        {
+            get { return _zoomFactor < MaxZoomFactor - 0.001d; }
+        }
+
+        public bool CanZoomOut
+        {
+            get { return _zoomFactor > MinZoomFactor + 0.001d; }
+        }
+
+        public void ZoomIn()
+        {
+            var centerSeconds = _playheadSeconds >= 0 ? _playheadSeconds : (_viewStartSeconds + (ViewWindowSeconds / 2));
+            SetZoomInternal(_zoomFactor * ZoomStepMultiplier, centerSeconds, true);
+        }
+
+        public void ZoomOut()
+        {
+            var centerSeconds = _playheadSeconds >= 0 ? _playheadSeconds : (_viewStartSeconds + (ViewWindowSeconds / 2));
+            SetZoomInternal(_zoomFactor / ZoomStepMultiplier, centerSeconds, true);
+        }
+
+        public void ZoomToFit()
+        {
+            SetZoomInternal(1.0d, 0, true);
+        }
+
+        public void ZoomToSelection()
+        {
+            var selectionCenter = (_selectionStartSeconds + _selectionEndSeconds) / 2d;
+            var selectionSpan = Math.Max(MinimumGapSeconds, _selectionEndSeconds - _selectionStartSeconds);
+            var desiredZoom = _maximumSeconds / selectionSpan;
+            SetZoomInternal(desiredZoom, selectionCenter, true);
+        }
+
+        private void SetZoomInternal(double nextZoomFactor, double centerSeconds, bool raiseEvent)
+        {
+            if (double.IsNaN(nextZoomFactor) || double.IsInfinity(nextZoomFactor))
+            {
+                nextZoomFactor = 1.0d;
+            }
+
+            nextZoomFactor = Math.Max(MinZoomFactor, Math.Min(MaxZoomFactor, nextZoomFactor));
+
+            var windowSeconds = _maximumSeconds / nextZoomFactor;
+            var nextViewStart = centerSeconds - (windowSeconds / 2d);
+            var maxViewStart = Math.Max(0, _maximumSeconds - windowSeconds);
+            if (nextViewStart < 0)
+            {
+                nextViewStart = 0;
+            }
+            else if (nextViewStart > maxViewStart)
+            {
+                nextViewStart = maxViewStart;
+            }
+
+            var zoomChanged = Math.Abs(_zoomFactor - nextZoomFactor) > 0.0001d;
+            var viewChanged = Math.Abs(_viewStartSeconds - nextViewStart) > 0.0001d;
+
+            if (!zoomChanged && !viewChanged)
+            {
+                return;
+            }
+
+            _zoomFactor = nextZoomFactor;
+            _viewStartSeconds = nextViewStart;
+            Invalidate();
+
+            if (raiseEvent && ZoomChanged != null)
+            {
+                ZoomChanged(this, EventArgs.Empty);
+            }
+        }
+
+        private void PanBy(double deltaSeconds)
+        {
+            var windowSeconds = ViewWindowSeconds;
+            var maxViewStart = Math.Max(0, _maximumSeconds - windowSeconds);
+            var nextViewStart = _viewStartSeconds + deltaSeconds;
+            if (nextViewStart < 0)
+            {
+                nextViewStart = 0;
+            }
+            else if (nextViewStart > maxViewStart)
+            {
+                nextViewStart = maxViewStart;
+            }
+
+            if (Math.Abs(_viewStartSeconds - nextViewStart) < 0.0001d)
+            {
+                return;
+            }
+
+            _viewStartSeconds = nextViewStart;
+            Invalidate();
+
+            if (ZoomChanged != null)
+            {
+                ZoomChanged(this, EventArgs.Empty);
             }
         }
 
@@ -146,12 +274,22 @@ namespace AudioCompressor
         {
             base.OnMouseDown(e);
 
+            Focus();
+
+            if (e.Button == MouseButtons.Middle || e.Button == MouseButtons.Right)
+            {
+                _isPanning = true;
+                _panStartX = e.X;
+                _panStartViewStartSeconds = _viewStartSeconds;
+                Cursor = Cursors.SizeWE;
+                return;
+            }
+
             if (e.Button != MouseButtons.Left)
             {
                 return;
             }
 
-            Focus();
             var waveformRectangle = GetWaveformRectangle();
             var startHandle = GetHandleRectangle(true, waveformRectangle);
             var endHandle = GetHandleRectangle(false, waveformRectangle);
@@ -184,24 +322,45 @@ namespace AudioCompressor
         {
             base.OnMouseMove(e);
 
+            if (_isPanning)
+            {
+                var waveformRectangle = GetWaveformRectangle();
+                var secondsPerPixel = waveformRectangle.Width <= 0 ? 0 : ViewWindowSeconds / waveformRectangle.Width;
+                var deltaSeconds = (_panStartX - e.X) * secondsPerPixel;
+                var windowSeconds = ViewWindowSeconds;
+                var maxViewStart = Math.Max(0, _maximumSeconds - windowSeconds);
+                var nextViewStart = Math.Max(0, Math.Min(maxViewStart, _panStartViewStartSeconds + deltaSeconds));
+                if (Math.Abs(_viewStartSeconds - nextViewStart) > 0.0001d)
+                {
+                    _viewStartSeconds = nextViewStart;
+                    Invalidate();
+                    if (ZoomChanged != null)
+                    {
+                        ZoomChanged(this, EventArgs.Empty);
+                    }
+                }
+
+                return;
+            }
+
             if (_dragTarget == DragTarget.None)
             {
                 UpdateCursor(e.Location);
                 return;
             }
 
-            var waveformRectangle = GetWaveformRectangle();
+            var waveformRect = GetWaveformRectangle();
             if (_dragTarget == DragTarget.StartHandle)
             {
-                SetSelection(PositionToSeconds(e.X, waveformRectangle), _selectionEndSeconds);
+                SetSelection(PositionToSeconds(e.X, waveformRect), _selectionEndSeconds);
             }
             else if (_dragTarget == DragTarget.EndHandle)
             {
-                SetSelection(_selectionStartSeconds, PositionToSeconds(e.X, waveformRectangle));
+                SetSelection(_selectionStartSeconds, PositionToSeconds(e.X, waveformRect));
             }
             else if (_dragTarget == DragTarget.Playhead)
             {
-                SetPlayheadInternal(PositionToSeconds(e.X, waveformRectangle), true);
+                SetPlayheadInternal(PositionToSeconds(e.X, waveformRect), true);
             }
         }
 
@@ -209,15 +368,35 @@ namespace AudioCompressor
         {
             base.OnMouseUp(e);
             _dragTarget = DragTarget.None;
+            _isPanning = false;
             UpdateCursor(e.Location);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (_dragTarget == DragTarget.None)
+            if (_dragTarget == DragTarget.None && !_isPanning)
             {
                 Cursor = Cursors.Hand;
+            }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+
+            var waveformRectangle = GetWaveformRectangle();
+            var cursorSeconds = PositionToSeconds(e.X, waveformRectangle);
+
+            if ((ModifierKeys & Keys.Control) == Keys.Control)
+            {
+                var factor = e.Delta > 0 ? ZoomStepMultiplier : (1d / ZoomStepMultiplier);
+                SetZoomInternal(_zoomFactor * factor, cursorSeconds, true);
+            }
+            else if (_zoomFactor > MinZoomFactor + 0.001d)
+            {
+                var panSeconds = (e.Delta > 0 ? -1d : 1d) * (ViewWindowSeconds * 0.15d);
+                PanBy(panSeconds);
             }
         }
 
@@ -305,16 +484,26 @@ namespace AudioCompressor
                 return;
             }
 
-            var barWidth = Math.Max(1, waveformRectangle.Width / Math.Max(1, _waveformPeaks.Length));
             var centerY = waveformRectangle.Top + (waveformRectangle.Height / 2);
+            var secondsPerBar = _maximumSeconds / _waveformPeaks.Length;
 
             for (var i = 0; i < _waveformPeaks.Length; i++)
             {
+                var barStartSeconds = i * secondsPerBar;
+                var barEndSeconds = barStartSeconds + secondsPerBar;
+                var xStart = SecondsToPosition(barStartSeconds, waveformRectangle);
+                var xEnd = SecondsToPosition(barEndSeconds, waveformRectangle);
+
+                if (xEnd < waveformRectangle.Left || xStart > waveformRectangle.Right)
+                {
+                    continue;
+                }
+
                 var peak = Math.Max(0.04f, Math.Min(1f, _waveformPeaks[i]));
                 var height = Math.Max(2, (int)Math.Round((waveformRectangle.Height * 0.92f) * peak, MidpointRounding.AwayFromZero));
-                var x = waveformRectangle.Left + (i * waveformRectangle.Width / Math.Max(1, _waveformPeaks.Length));
                 var y = centerY - (height / 2);
-                var rectangle = new Rectangle(x, y, Math.Max(1, barWidth), height);
+                var width = Math.Max(1, xEnd - xStart);
+                var rectangle = new Rectangle(xStart, y, width, height);
                 var isInsideSelection = rectangle.Right >= selectionRectangle.Left && rectangle.Left <= selectionRectangle.Right;
                 graphics.FillRectangle(isInsideSelection ? selectedWaveBrush : outsideSelectionBrush, rectangle);
             }
@@ -343,11 +532,19 @@ namespace AudioCompressor
         {
             using (var font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point))
             {
-                graphics.DrawString("0:00", font, labelBrush, new PointF(waveformRectangle.Left, waveformRectangle.Bottom + 6));
+                var startText = AudioCompressor.Models.AudioFileInfo.FormatTimecode(_viewStartSeconds);
+                graphics.DrawString(startText, font, labelBrush, new PointF(waveformRectangle.Left, waveformRectangle.Bottom + 6));
 
-                var endText = AudioCompressor.Models.AudioFileInfo.FormatTimecode(_maximumSeconds);
+                var endText = AudioCompressor.Models.AudioFileInfo.FormatTimecode(Math.Min(_maximumSeconds, _viewStartSeconds + ViewWindowSeconds));
                 var endSize = graphics.MeasureString(endText, font);
                 graphics.DrawString(endText, font, labelBrush, new PointF(waveformRectangle.Right - endSize.Width, waveformRectangle.Bottom + 6));
+
+                if (_zoomFactor > 1.001d)
+                {
+                    var zoomText = "Zoom " + _zoomFactor.ToString("0.#") + "x";
+                    var zoomSize = graphics.MeasureString(zoomText, font);
+                    graphics.DrawString(zoomText, font, labelBrush, new PointF(waveformRectangle.Left + ((waveformRectangle.Width - zoomSize.Width) / 2), waveformRectangle.Bottom + 6));
+                }
             }
         }
 
@@ -377,7 +574,9 @@ namespace AudioCompressor
 
         private int SecondsToPosition(double seconds, Rectangle waveformRectangle)
         {
-            var ratio = _maximumSeconds <= 0 ? 0 : seconds / _maximumSeconds;
+            var windowSeconds = ViewWindowSeconds;
+            var ratio = windowSeconds <= 0 ? 0 : (seconds - _viewStartSeconds) / windowSeconds;
+            ratio = Math.Max(-4d, Math.Min(4d, ratio));
             return waveformRectangle.Left + (int)Math.Round(waveformRectangle.Width * ratio, MidpointRounding.AwayFromZero);
         }
 
@@ -393,7 +592,7 @@ namespace AudioCompressor
             }
 
             var ratio = (x - waveformRectangle.Left) / (double)Math.Max(1, waveformRectangle.Width);
-            return ratio * _maximumSeconds;
+            return _viewStartSeconds + (ratio * ViewWindowSeconds);
         }
 
         private double ClampPlayheadSeconds(double seconds)
